@@ -32,3 +32,9 @@
 .component-detail h4{font-size:10px!important;letter-spacing:.12em!important}
 .evidence-tag{display:inline-flex;align-items:center;padding:5px 8px;border:1px solid #d5e3e6;border-radius:999px;background:#f6f9fa;color:#526b78;font-size:8px;font-weight:850;letter-spacing:.08em;line-height:1;white-space:nowrap}
 .insight-block ol{padding-left:24px;color:#536f80;line-height:1.65;margin-bottom:0}.insight-block ol li{padding-left:5px;margin-bottom:12px}
+
+/* Public beta copy */
+.beta-badge{display:inline-flex;align-items:center;width:max-content;margin:0 0 18px;padding:7px 11px;border:1px solid rgba(20,55,80,.16);border-radius:999px;background:rgba(255,255,255,.66);font-size:11px;font-weight:700;letter-spacing:.095em;color:#40505e}
+.hero-content strong{font-weight:600;color:inherit}
+.beta-note{margin:18px 0 48px;padding:22px 24px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.72)}
+.beta-note p{margin:8px 0 0;max-width:78ch;color:var(--muted);font-size:14px;line-height:1.65}

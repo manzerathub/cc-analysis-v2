@@ -38,3 +38,34 @@
 .hero-content strong{font-weight:600;color:inherit}
 .beta-note{margin:18px 0 48px;padding:22px 24px;border:1px solid var(--line);border-radius:18px;background:rgba(255,255,255,.72)}
 .beta-note p{margin:8px 0 0;max-width:78ch;color:var(--muted);font-size:14px;line-height:1.65}
+
+/* Beta badge alignment fix */
+.hero-logo-link {
+  display: block;
+  width: max-content;
+  margin-bottom: 28px;
+}
+
+.hero-logo-link .hero-logo {
+  display: block;
+  margin-bottom: 0;
+}
+
+.beta-badge {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  margin: 0 0 30px 0;
+  padding: 7px 12px;
+
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+
+  background: rgba(255, 255, 255, 0.10);
+  color: rgba(255, 255, 255, 0.82);
+
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1;
+}

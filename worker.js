@@ -131,9 +131,75 @@ function buildResult(kind,profile,rawItems,scored){
  const scores=components.map(c=>c.score),mean=scores.reduce((a,b)=>a+b,0)/scores.length,overall=mean>=2.5?'Strongly aligned':mean>=1.75?'Mostly aligned':mean>=.75?'Somewhat aligned':'Not well aligned';
  return {organisation:s(profile.organisation,'Organisation not identified'),programme:s(profile.programme||profile.programme_name,'Programme not identified'),project_overview:{programme_name:s(profile.programme_name||profile.programme,'Programme not identified'),geography:s(profile.geography,'Not specified'),start_year:s(profile.start_year,'Not specified'),duration:s(profile.duration,'Not specified'),scale_children:metric(profile.scale_children),scale_teachers:metric(profile.scale_teachers),scale_schools:metric(profile.scale_schools),target_group:s(profile.target_group,'Not specified'),delivery_model:s(profile.delivery_model,'Not specified'),government_partners:s(profile.government_partners,'Not specified'),summary:s(profile.summary,'Not specified')},primary_model:modelName,classification_rationale:s(profile.classification_rationale),rubric_used:`${modelName} research pipeline · codebook v${book.version}`,components,overall_alignment:overall,overall_summary:s(scored.overall_assessment,`Document coded against the ${modelName} core-components rulebook.`),portfolio_strengths:(scored.evidence_strengths||[]).map(cleanNumbering).filter(Boolean).slice(0,5),priority_recommendations:(scored.documentation_priorities||[]).map(cleanNumbering).filter(Boolean).slice(0,5),follow_up_questions:(scored.follow_up_questions||[]).map(cleanNumbering).filter(Boolean).slice(0,5),comparator_meta:{method:'TaRL + Structured Pedagogy research pipeline on Gemini',codebook_version:book.version,evidence_items:rawItems.length,verified_items:rawItems.filter(x=>x.quote_verified).length}};
 }
+async function assessGroup(env,kind,profile,pages,componentIds,label){
+ const book=BOOKS[kind];
+ const rules=book.components.filter(c=>componentIds.includes(c.id));
+ const specific=kind==='sp'?'sp_specific':'targeted';
+ const doc=pages.map(p=>`[Page ${p.page}]\n${p.text}`).join('\n\n').slice(0,180000);
+ const ruleText=rules.map(c=>`### ${c.id}: ${c.name}\nDefinition: ${c.definition}\nCounts as evidence:\n${c.counts.map(x=>'- '+x).join('\n')}\nDoes not count:\n${c.does_not_count.map(x=>'- '+x).join('\n')}\nScore 2 anchor: ${c.score_2}\nScore 3 anchor: ${c.score_3}`).join('\n\n');
+ const prompt=`EVIDENCE-LED COMPONENT ASSESSMENT — ${label}.\nRead the ENTIRE document and assess EACH listed component independently. Retrieval must be broad and semantic; judgement must be strict. The same passage may support multiple components when it independently satisfies each rule. Do not rely on canonical terminology: functional descriptions count as candidates (for example, a named person leading initial lessons and continuing to support teachers may be relevant to coaching even if the word coaching is absent). Keywords or labels alone never establish a score.\n\nFor EACH component return:\n- evidence: every short qualifying verbatim quote needed for the judgement, with page, linkage, statement_type, criterion_supported.\n- rejected_candidates: relevant-looking quotes rejected, with page and reason.\n- named_or_implied: boolean.\n- operationally_described: boolean, applying that component's Score 2 anchor.\n- score3_requirements: break the Score 3 anchor into ALL atomic requirements; each {requirement,status:"met"|"not_met"|"unclear",evidence_refs:[0-based indexes into this component's evidence],explanation}.\n- rationale: concise explanation based ONLY on the evidence and statuses.\n- what_is_working: concrete component-specific strengths supported by evidence.\n- area_for_refinement: ONLY the missing rulebook requirements preventing the next higher score; no generic good-practice advice.\n- information_gap: documentary information needed to resolve those missing requirements.\n- uncertainty: precise uncertainty or empty string.\n\nIMPORTANT:\n1. Quotes must be verbatim from the document and page-correct.\n2. Only ${specific} evidence with statement_type planned_activity, existing_programme, or policy_requirement may support operationally_described or a score-3 requirement.\n3. A baseline/endline used only for evaluation does not satisfy TaRL CC2; baseline placement plus repeated assessment during implementation/regrouping does.\n4. TaRL CC6 retrieval must include functional teacher support: named actors demonstrating/leading targeted lessons, supporting teachers as they take over, observing, giving technical input or solving instructional problems. Score 3 still requires who + frequency/cycle + academic instructional support.\n5. TaRL CC1 specific skill evidence should name programme target skills/levels; a manual saying only literacy/numeracy is not evidence of specific skills.\n6. SP cross-component boundaries must be respected: classroom modelling != training modelling; training != coaching; timetable != resourcing; teacher guide != student materials unless each function is separately evidenced.\n7. Do not infer quality assurance, frequency, alignment, practice-based training, recurrent budgets, or government endorsement unless stated.\n\nPROFILE:\n${JSON.stringify(profile)}\n\nRULES:\n${ruleText}\n\nDOCUMENT:\n${doc}\n\nReturn JSON only: {components:[{component,evidence:[{page,quote,linkage,statement_type,criterion_supported}],rejected_candidates:[{page,quote,reason}],named_or_implied,operationally_described,score3_requirements:[{requirement,status,evidence_refs,explanation}],rationale,what_is_working,area_for_refinement,information_gap,uncertainty}]}`;
+ return parseJson((await gemini(env,systemFor(kind),prompt,18000,`LEDGER ${label}`)).text);
+}
+
+function normalizeLedgerComponent(kind,rule,x,pages){
+ const specific=kind==='sp'?'sp_specific':'targeted';
+ const evidence=(Array.isArray(x.evidence)?x.evidence:[]).map((e,i)=>({...e,_index:i,page:Number(e.page)})).filter(e=>{
+   const pg=pages.find(p=>p.page===e.page);
+   return pg&&quoteOnPage(e.quote,pg.text)&&e.linkage===specific&&SCORING_TYPES.has(e.statement_type);
+ });
+ const validIndexes=new Set(evidence.map(e=>e._index));
+ const reqs=(Array.isArray(x.score3_requirements)?x.score3_requirements:[]).map(r=>{
+   const refs=(Array.isArray(r.evidence_refs)?r.evidence_refs:[]).filter(i=>validIndexes.has(Number(i))).map(Number);
+   let status=['met','not_met','unclear'].includes(r.status)?r.status:'unclear';
+   if(status==='met'&&!refs.length)status='unclear';
+   return {requirement:s(r.requirement),status,evidence_refs:refs,explanation:s(r.explanation)};
+ });
+ const all3=reqs.length>0&&reqs.every(r=>r.status==='met');
+ let score=0;
+ if(evidence.length){
+   if(all3)score=3;
+   else if(Boolean(x.operationally_described))score=2;
+   else if(Boolean(x.named_or_implied))score=1;
+ }
+ const nextMissing=reqs.filter(r=>r.status!=='met').map(r=>r.requirement).filter(Boolean);
+ const evidenceText=evidence.map(e=>`“${e.quote}” [Page ${e.page}]`).join(' ');
+ return {
+   component:rule.name,component_id:rule.id,evidence_strength:String(rule.evidence_rating||'').toUpperCase(),score,
+   evidence_status:evidence.length?'verified':'no_evidence',evidence:evidenceText||'No qualifying documentary evidence identified.',
+   rationale:score===0?'No qualifying programme-specific documentary evidence was verified for this component.':s(x.rationale),
+   strengths:score===0?`No qualifying ${kind==='sp'?'structured pedagogy':'teaching at the right level'}-specific evidence for this component was identified in the submitted document.`:s(x.what_is_working),
+   refinement:score===3?'No further refinement identified from the submitted document.':s(x.area_for_refinement,nextMissing.length?`Clarify: ${nextMissing.join('; ')}.`:'Provide further documentary detail to meet the next score anchor.'),
+   information_gap:score===3?'No material information gap identified.':s(x.information_gap,nextMissing.length?`The submitted document does not establish: ${nextMissing.join('; ')}.`:'Additional documentary detail is needed to determine whether the next score anchor is met.'),
+   satisfied_criteria:reqs.filter(r=>r.status==='met').map(r=>r.requirement).join('; '),
+   missing_criteria:nextMissing.join('; '),criteria:reqs,rejected_candidates:Array.isArray(x.rejected_candidates)?x.rejected_candidates:[],uncertainty:s(x.uncertainty),validation_issues:[]
+ };
+}
+
+async function assessLedger(env,kind,profile,pages){
+ const groups=[['CC1','CC2','CC3'],['CC4','CC5','CC6'],['CC7','CC8','CC9']];
+ const raw=[];
+ for(let i=0;i<groups.length;i++){
+   const g=await assessGroup(env,kind,profile,pages,groups[i],`${i+1}/3`);
+   raw.push(...(g.components||[]));
+ }
+ const byId=new Map(raw.map(x=>[x.component,x]));
+ const components=BOOKS[kind].components.map(rule=>normalizeLedgerComponent(kind,rule,byId.get(rule.id)||{},pages));
+ return components;
+}
+
+function buildLedgerResult(kind,profile,components){
+ const book=BOOKS[kind],modelName=kind==='sp'?'Structured Pedagogy':'Teaching at the Right Level';
+ const scores=components.map(c=>c.score),mean=scores.reduce((a,b)=>a+b,0)/Math.max(scores.length,1);
+ const overall=mean>=2.5?'Strongly aligned':mean>=1.75?'Mostly aligned':mean>=.75?'Somewhat aligned':'Not well aligned';
+ const strengths=components.filter(c=>c.score>=2).slice(0,5).map(c=>`${c.component}: ${c.strengths}`);
+ const priorities=components.filter(c=>c.score<3).slice(0,5).map(c=>`${c.component}: ${c.refinement}`);
+ const questions=components.filter(c=>c.score<3).slice(0,5).map(c=>`${c.component}: ${c.information_gap}`);
+ return {organisation:s(profile.organisation,'Organisation not identified'),programme:s(profile.programme||profile.programme_name,'Programme not identified'),project_overview:{programme_name:s(profile.programme_name||profile.programme,'Programme not identified'),geography:s(profile.geography,'Not specified'),start_year:s(profile.start_year,'Not specified'),duration:s(profile.duration,'Not specified'),scale_children:metric(profile.scale_children),scale_teachers:metric(profile.scale_teachers),scale_schools:metric(profile.scale_schools),target_group:s(profile.target_group,'Not specified'),delivery_model:s(profile.delivery_model,'Not specified'),government_partners:s(profile.government_partners,'Not specified'),summary:s(profile.summary,'Not specified')},primary_model:modelName,classification_rationale:s(profile.classification_rationale),rubric_used:`${modelName} evidence-led rulebook · codebook v${book.version}`,components,overall_alignment:overall,overall_summary:`Assessment of the provided document against the ${modelName} core-components rulebook.`,portfolio_strengths:strengths,priority_recommendations:priorities,follow_up_questions:questions,comparator_meta:{method:'Evidence-led rulebook pipeline',codebook_version:book.version,evidence_items:components.reduce((n,c)=>n+(c.evidence_status==='verified'?1:0),0),verified_items:components.reduce((n,c)=>n+(c.evidence_status==='verified'?1:0),0)}};
+}
+
 export default {async fetch(request,env){
  const url=new URL(request.url);
- if(url.pathname==='/api/health')return respond({ok:true,aiConfigured:Boolean(env.GEMINI_API_KEY),model:env.GEMINI_MODEL||'auto-selected Gemini Flash',version:'Comparator-B-1.3.1',method:'TaRL + Structured Pedagogy research pipeline on Gemini'});
+ if(url.pathname==='/api/health')return respond({ok:true,aiConfigured:Boolean(env.GEMINI_API_KEY),model:env.GEMINI_MODEL||'auto-selected Gemini Flash',version:'Comparator-B-1.4',method:'Evidence-led TaRL + Structured Pedagogy rulebook pipeline on Gemini'});
  if(url.pathname==='/api/diagnostics'){try{const x=await gemini(env,'You are a connectivity diagnostic.','Return exactly this JSON and nothing else: {"ready":true}',200,'DIAGNOSTICS');return respond({ok:true,model:x.model,generationVerified:true})}catch(e){return respond({ok:false,error:e.message},e.status||502)}}
  if(url.pathname==='/api/evaluate'){
   if(request.method!=='POST')return respond({error:'Method not allowed.'},405);let body;try{body=await request.json()}catch{return respond({error:'Invalid request.'},400)}
@@ -141,10 +207,8 @@ export default {async fetch(request,env){
   try{
    const pages=pagesFromDocument(doc),id=await identify(env,pages);if(!['tarl','sp'].includes(id.kind))return respond({error:'The submitted document could not be confidently identified as describing a TaRL or Structured Pedagogy programme/strand. Please use a document that describes one of these approaches in sufficient detail.'},422);
    const kind=id.kind,prof=await profile(env,kind,pages);prof.classification_rationale=s(prof.classification_rationale,id.rationale);
-   const chunks=[];let cur=[],chars=0;for(const p of pages){if(cur.length&&chars+p.text.length>18000){chunks.push(cur);cur=[];chars=0}cur.push(p);chars+=p.text.length}if(cur.length)chunks.push(cur);
-   const extracted=[];for(let i=0;i<chunks.length;i++){const out=await extractChunk(env,kind,prof,chunks[i],`${i+1}/${chunks.length}`);for(const it of (out.items||[])){if(!COMPONENTS.includes(it.component))continue;const pg=pages.find(p=>p.page===Number(it.page));extracted.push({...it,page:Number(it.page),quote_verified:Boolean(pg&&quoteOnPage(it.quote,pg.text))})}}
-   componentRetrieve(kind,pages,extracted);
-   let scored=await score(env,kind,prof,extracted);scored=await repairInvalid(env,kind,prof,extracted,scored);return respond(buildResult(kind,prof,extracted,scored));
+   const components=await assessLedger(env,kind,prof,pages);
+   return respond(buildLedgerResult(kind,prof,components));
   }catch(e){console.error(`ASSESSMENT FAILED | ${e.status||''} | ${e.message}`);const status=e.status===429?429:502;return respond({error:status===429?'The analysis service has reached a temporary usage limit. Please try again shortly.':'The assessment could not be completed because the analysis service was temporarily unavailable. Please try again. If the problem continues, contact the Hub.'},status)}
  }
  return env.ASSETS.fetch(request)

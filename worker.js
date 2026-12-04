@@ -131,48 +131,62 @@ function buildResult(kind,profile,rawItems,scored){
  const scores=components.map(c=>c.score),mean=scores.reduce((a,b)=>a+b,0)/scores.length,overall=mean>=2.5?'Strongly aligned':mean>=1.75?'Mostly aligned':mean>=.75?'Somewhat aligned':'Not well aligned';
  return {organisation:s(profile.organisation,'Organisation not identified'),programme:s(profile.programme||profile.programme_name,'Programme not identified'),project_overview:{programme_name:s(profile.programme_name||profile.programme,'Programme not identified'),geography:s(profile.geography,'Not specified'),start_year:s(profile.start_year,'Not specified'),duration:s(profile.duration,'Not specified'),scale_children:metric(profile.scale_children),scale_teachers:metric(profile.scale_teachers),scale_schools:metric(profile.scale_schools),target_group:s(profile.target_group,'Not specified'),delivery_model:s(profile.delivery_model,'Not specified'),government_partners:s(profile.government_partners,'Not specified'),summary:s(profile.summary,'Not specified')},primary_model:modelName,classification_rationale:s(profile.classification_rationale),rubric_used:`${modelName} research pipeline · codebook v${book.version}`,components,overall_alignment:overall,overall_summary:s(scored.overall_assessment,`Document coded against the ${modelName} core-components rulebook.`),portfolio_strengths:(scored.evidence_strengths||[]).map(cleanNumbering).filter(Boolean).slice(0,5),priority_recommendations:(scored.documentation_priorities||[]).map(cleanNumbering).filter(Boolean).slice(0,5),follow_up_questions:(scored.follow_up_questions||[]).map(cleanNumbering).filter(Boolean).slice(0,5),comparator_meta:{method:'TaRL + Structured Pedagogy research pipeline on Gemini',codebook_version:book.version,evidence_items:rawItems.length,verified_items:rawItems.filter(x=>x.quote_verified).length}};
 }
+
+// V1.5: fixed atomic criteria. Gemini classifies evidence; JavaScript assigns every score.
+const DET_CRITERIA={
+ tarl:{
+  CC1:{keys:['component_named','foundational_focus','specific_skills_or_levels'],op:['foundational_focus'],hi:['specific_skills_or_levels']},
+  CC2:{keys:['component_named','child_level_assessment','pre_instruction_placement','repeated_during_implementation'],op:['child_level_assessment'],hi:['pre_instruction_placement','repeated_during_implementation']},
+  CC3:{keys:['component_named','level_adapted_instruction','grouped_by_learning_level','each_group_taught_at_level'],op:['level_adapted_instruction'],hi:['grouped_by_learning_level','each_group_taught_at_level']},
+  CC4:{keys:['component_named','interactive_approach','specific_interactive_technique'],op:['interactive_approach'],hi:['specific_interactive_technique']},
+  CC5:{keys:['component_named','programme_materials_described','localised','low_cost','range_across_levels'],op:['programme_materials_described'],hiBase:['programme_materials_described'],hiAny:['localised','low_cost','range_across_levels'],hiAnyMin:2},
+  CC6:{keys:['component_named','teacher_support_described','named_support_actor','frequency_or_cycle','instructional_support'],op:['teacher_support_described','named_support_actor'],hi:['teacher_support_described','named_support_actor','frequency_or_cycle','instructional_support']},
+  CC7:{keys:['component_named','programme_training_described','trained_actor_identified','practice_element'],op:['programme_training_described','trained_actor_identified'],hi:['programme_training_described','practice_element']},
+  CC8:{keys:['component_named','targeted_time_within_school_hours','government_endorsed_time_allocation'],op:['targeted_time_within_school_hours'],hi:['government_endorsed_time_allocation']},
+  CC9:{keys:['component_named','resources_allocated','official_responsibilities'],opAny:['resources_allocated','official_responsibilities'],hi:['resources_allocated','official_responsibilities']}
+ },
+ sp:{
+  CC1:{keys:['component_named','grade_level_progression_described','foundational_competencies_or_subskills','logical_sequence','mapped_to_instructional_schedule'],op:['grade_level_progression_described'],hi:['foundational_competencies_or_subskills','logical_sequence','mapped_to_instructional_schedule']},
+  CC2:{keys:['component_named','teacher_explanation_or_modelling','guided_or_scaffolded_practice','independent_application','active_student_participation'],opAny:['teacher_explanation_or_modelling','guided_or_scaffolded_practice'],hi:['teacher_explanation_or_modelling','guided_or_scaffolded_practice','independent_application','active_student_participation']},
+  CC3:{keys:['component_named','teacher_guides_with_usable_instruction','usable_lesson_plans_and_activities','aligned_with_scope_sequence','quality_assurance'],op:['teacher_guides_with_usable_instruction'],hi:['usable_lesson_plans_and_activities','aligned_with_scope_sequence','quality_assurance']},
+  CC4:{keys:['component_named','student_materials_with_instructional_purpose','aligned_with_teacher_guides_or_lessons','quality_assurance'],op:['student_materials_with_instructional_purpose'],hi:['student_materials_with_instructional_purpose','aligned_with_teacher_guides_or_lessons','quality_assurance']},
+  CC5:{keys:['component_named','classroom_facing_assessment','recurring_assessment','administrator_identified','results_used_for_feedback_or_instruction'],op:['classroom_facing_assessment'],hi:['recurring_assessment','administrator_identified','results_used_for_feedback_or_instruction']},
+  CC6:{keys:['component_named','programme_training_described','training_instructional_content','applied_practice','feedback_or_guided_reflection'],op:['programme_training_described','training_instructional_content'],hi:['applied_practice','feedback_or_guided_reflection']},
+  CC7:{keys:['component_named','teacher_support_described','named_support_actor','recurring_cycle','instructional_support'],op:['teacher_support_described','named_support_actor'],hi:['named_support_actor','recurring_cycle','instructional_support']},
+  CC8:{keys:['component_named','instruction_within_normal_school_time','government_endorsed_timetable_or_plan','identifiable_time_allocation'],op:['instruction_within_normal_school_time'],hi:['government_endorsed_timetable_or_plan','identifiable_time_allocation']},
+  CC9:{keys:['component_named','resources_allocated','official_responsibilities'],opAny:['resources_allocated','official_responsibilities'],hi:['resources_allocated','official_responsibilities']}
+ }
+};
+function fixedCriteria(kind,id){return DET_CRITERIA[kind]?.[id]||{keys:[]}}
+function deterministicComponentScore(kind,id,criteria,evidence){
+ const r=fixedCriteria(kind,id), m={}; for(const c of criteria||[])m[c.key]=c.status==='met';
+ if(!(evidence||[]).length)return 0;
+ const all=a=>(a||[]).every(k=>m[k]===true), any=a=>(a||[]).some(k=>m[k]===true);
+ let high=all(r.hi||[])&&all(r.hiBase||[]);
+ if(r.hiAny)high=high&&r.hiAny.filter(k=>m[k]===true).length>=(r.hiAnyMin||1);
+ if(high)return 3;
+ let op=r.op?all(r.op):true; if(r.opAny)op=op&&any(r.opAny); if(op)return 2;
+ if(m.component_named===true || evidence.length)return 1; return 0;
+}
+
 async function assessGroup(env,kind,profile,pages,componentIds,label){
- const book=BOOKS[kind];
- const rules=book.components.filter(c=>componentIds.includes(c.id));
+ const book=BOOKS[kind]; const rules=book.components.filter(c=>componentIds.includes(c.id));
  const specific=kind==='sp'?'sp_specific':'targeted';
  const doc=pages.map(p=>`[Page ${p.page}]\n${p.text}`).join('\n\n').slice(0,180000);
- const ruleText=rules.map(c=>`### ${c.id}: ${c.name}\nDefinition: ${c.definition}\nCounts as evidence:\n${c.counts.map(x=>'- '+x).join('\n')}\nDoes not count:\n${c.does_not_count.map(x=>'- '+x).join('\n')}\nScore 2 anchor: ${c.score_2}\nScore 3 anchor: ${c.score_3}`).join('\n\n');
- const prompt=`EVIDENCE-LED COMPONENT ASSESSMENT — ${label}.\nRead the ENTIRE document and assess EACH listed component independently. Retrieval must be broad and semantic; judgement must be strict. The same passage may support multiple components when it independently satisfies each rule. Do not rely on canonical terminology: functional descriptions count as candidates (for example, a named person leading initial lessons and continuing to support teachers may be relevant to coaching even if the word coaching is absent). Keywords or labels alone never establish a score.\n\nFor EACH component return:\n- evidence: every short qualifying verbatim quote needed for the judgement, with page, linkage, statement_type, criterion_supported.\n- rejected_candidates: relevant-looking quotes rejected, with page and reason.\n- named_or_implied: boolean.\n- operationally_described: boolean, applying that component's Score 2 anchor.\n- score3_requirements: break the Score 3 anchor into ALL atomic requirements; each {requirement,status:"met"|"not_met"|"unclear",evidence_refs:[0-based indexes into this component's evidence],explanation}.\n- rationale: concise explanation based ONLY on the evidence and statuses.\n- what_is_working: concrete component-specific strengths supported by evidence.\n- area_for_refinement: ONLY the missing rulebook requirements preventing the next higher score; no generic good-practice advice.\n- information_gap: documentary information needed to resolve those missing requirements.\n- uncertainty: precise uncertainty or empty string.\n\nIMPORTANT:\n1. Quotes must be verbatim from the document and page-correct.\n2. Only ${specific} evidence with statement_type planned_activity, existing_programme, or policy_requirement may support operationally_described or a score-3 requirement.\n3. A baseline/endline used only for evaluation does not satisfy TaRL CC2; baseline placement plus repeated assessment during implementation/regrouping does.\n4. TaRL CC6 retrieval must include functional teacher support: named actors demonstrating/leading targeted lessons, supporting teachers as they take over, observing, giving technical input or solving instructional problems. Score 3 still requires who + frequency/cycle + academic instructional support.\n5. TaRL CC1 specific skill evidence should name programme target skills/levels; a manual saying only literacy/numeracy is not evidence of specific skills.\n6. SP cross-component boundaries must be respected: classroom modelling != training modelling; training != coaching; timetable != resourcing; teacher guide != student materials unless each function is separately evidenced.\n7. Do not infer quality assurance, frequency, alignment, practice-based training, recurrent budgets, or government endorsement unless stated.\n\nPROFILE:\n${JSON.stringify(profile)}\n\nRULES:\n${ruleText}\n\nDOCUMENT:\n${doc}\n\nReturn JSON only: {components:[{component,evidence:[{page,quote,linkage,statement_type,criterion_supported}],rejected_candidates:[{page,quote,reason}],named_or_implied,operationally_described,score3_requirements:[{requirement,status,evidence_refs,explanation}],rationale,what_is_working,area_for_refinement,information_gap,uncertainty}]}`;
- return parseJson((await gemini(env,systemFor(kind),prompt,18000,`LEDGER ${label}`)).text);
+ const ruleText=rules.map(c=>{const d=fixedCriteria(kind,c.id);return `### ${c.id}: ${c.name}\nDefinition: ${c.definition}\nCounts as evidence:\n${c.counts.map(x=>'- '+x).join('\n')}\nDoes not count:\n${c.does_not_count.map(x=>'- '+x).join('\n')}\nScore 2 anchor: ${c.score_2}\nScore 3 anchor: ${c.score_3}\nFIXED CRITERION KEYS (return every key exactly once): ${d.keys.join(', ')}`}).join('\n\n');
+ const prompt=`DETERMINISTIC EVIDENCE CODING — ${label}.\nRead the ENTIRE document. For EACH component, retrieve broadly and classify the FIXED criteria. DO NOT assign a score and DO NOT invent new criteria. JavaScript will calculate the score. The same passage may support multiple components when it independently satisfies each rule.\n\nReturn for EACH component:\n- evidence: every short qualifying VERBATIM quote needed for criterion decisions, with page, linkage, statement_type, criterion_supported.\n- criteria: EVERY fixed criterion key exactly once as {key,status:"met"|"not_met"|"unclear",evidence_refs:[0-based indexes into this component's evidence],explanation}. A criterion can be met only when qualifying evidence supports it.\n- rejected_candidates: relevant-looking quotes rejected, with page and reason.\n- rationale, what_is_working, area_for_refinement, information_gap, uncertainty. These must reflect the criterion statuses; do not give generic advice.\n\nIMPORTANT:\n1. Quotes must be verbatim and page-correct.\n2. Only ${specific} evidence with statement_type planned_activity, existing_programme, or policy_requirement can meet criteria.\n3. TaRL CC2: baseline placement + repeated assessment during implementation/regrouping are distinct criteria. Baseline/endline used only for evaluation does not qualify.\n4. TaRL CC6: functional teacher support counts as a candidate even without 'coach/mentor' — e.g. named actors lead/demonstrate targeted lessons and support teachers as they take over. Score-3 criteria still require cycle/frequency and instructional support.\n5. TaRL CC1: specific target skills/levels must be evidenced; a generic literacy/numeracy manual is not enough.\n6. SP boundaries: classroom modelling != training practice; training != coaching; timetable != resourcing; teacher guide != student materials unless separately evidenced.\n7. Never infer quality assurance, frequency, alignment, practice, budgets or endorsement.\n8. DO NOT RETURN A SCORE.\n\nPROFILE:\n${JSON.stringify(profile)}\n\nRULES:\n${ruleText}\n\nDOCUMENT:\n${doc}\n\nReturn JSON only: {components:[{component,evidence:[{page,quote,linkage,statement_type,criterion_supported}],criteria:[{key,status,evidence_refs,explanation}],rejected_candidates:[{page,quote,reason}],rationale,what_is_working,area_for_refinement,information_gap,uncertainty}]}`;
+ return parseJson((await gemini(env,systemFor(kind),prompt,18000,`DETERMINISTIC ${label}`)).text);
 }
 
 function normalizeLedgerComponent(kind,rule,x,pages){
  const specific=kind==='sp'?'sp_specific':'targeted';
- const evidence=(Array.isArray(x.evidence)?x.evidence:[]).map((e,i)=>({...e,_index:i,page:Number(e.page)})).filter(e=>{
-   const pg=pages.find(p=>p.page===e.page);
-   return pg&&quoteOnPage(e.quote,pg.text)&&e.linkage===specific&&SCORING_TYPES.has(e.statement_type);
- });
- const validIndexes=new Set(evidence.map(e=>e._index));
- const reqs=(Array.isArray(x.score3_requirements)?x.score3_requirements:[]).map(r=>{
-   const refs=(Array.isArray(r.evidence_refs)?r.evidence_refs:[]).filter(i=>validIndexes.has(Number(i))).map(Number);
-   let status=['met','not_met','unclear'].includes(r.status)?r.status:'unclear';
-   if(status==='met'&&!refs.length)status='unclear';
-   return {requirement:s(r.requirement),status,evidence_refs:refs,explanation:s(r.explanation)};
- });
- const all3=reqs.length>0&&reqs.every(r=>r.status==='met');
- let score=0;
- if(evidence.length){
-   if(all3)score=3;
-   else if(Boolean(x.operationally_described))score=2;
-   else if(Boolean(x.named_or_implied))score=1;
- }
- const nextMissing=reqs.filter(r=>r.status!=='met').map(r=>r.requirement).filter(Boolean);
+ const evidence=(Array.isArray(x.evidence)?x.evidence:[]).map((e,i)=>({...e,_index:i,page:Number(e.page)})).filter(e=>{const pg=pages.find(p=>p.page===e.page);return pg&&quoteOnPage(e.quote,pg.text)&&e.linkage===specific&&SCORING_TYPES.has(e.statement_type)});
+ const validIndexes=new Set(evidence.map(e=>e._index)), def=fixedCriteria(kind,rule.id), raw=new Map((Array.isArray(x.criteria)?x.criteria:[]).map(c=>[c.key,c]));
+ const criteria=def.keys.map(key=>{const c=raw.get(key)||{};const refs=(Array.isArray(c.evidence_refs)?c.evidence_refs:[]).map(Number).filter(i=>validIndexes.has(i));let status=['met','not_met','unclear'].includes(c.status)?c.status:'unclear';if(status==='met'&&!refs.length)status='unclear';return {key,status,evidence_refs:refs,explanation:s(c.explanation)}});
+ const score=deterministicComponentScore(kind,rule.id,criteria,evidence);
+ const missing=criteria.filter(c=>c.status!=='met').map(c=>c.key), met=criteria.filter(c=>c.status==='met').map(c=>c.key);
  const evidenceText=evidence.map(e=>`“${e.quote}” [Page ${e.page}]`).join(' ');
- return {
-   component:rule.name,component_id:rule.id,evidence_strength:String(rule.evidence_rating||'').toUpperCase(),score,
-   evidence_status:evidence.length?'verified':'no_evidence',evidence:evidenceText||'No qualifying documentary evidence identified.',
-   rationale:score===0?'No qualifying programme-specific documentary evidence was verified for this component.':s(x.rationale),
-   strengths:score===0?`No qualifying ${kind==='sp'?'structured pedagogy':'teaching at the right level'}-specific evidence for this component was identified in the submitted document.`:s(x.what_is_working),
-   refinement:score===3?'No further refinement identified from the submitted document.':s(x.area_for_refinement,nextMissing.length?`Clarify: ${nextMissing.join('; ')}.`:'Provide further documentary detail to meet the next score anchor.'),
-   information_gap:score===3?'No material information gap identified.':s(x.information_gap,nextMissing.length?`The submitted document does not establish: ${nextMissing.join('; ')}.`:'Additional documentary detail is needed to determine whether the next score anchor is met.'),
-   satisfied_criteria:reqs.filter(r=>r.status==='met').map(r=>r.requirement).join('; '),
-   missing_criteria:nextMissing.join('; '),criteria:reqs,rejected_candidates:Array.isArray(x.rejected_candidates)?x.rejected_candidates:[],uncertainty:s(x.uncertainty),validation_issues:[]
- };
+ return {component:rule.name,component_id:rule.id,evidence_strength:String(rule.evidence_rating||'').toUpperCase(),score,evidence_status:evidence.length?'verified':'no_evidence',evidence:evidenceText||'No qualifying documentary evidence identified.',rationale:score===0?'No qualifying programme-specific documentary evidence was verified for this component.':s(x.rationale),strengths:score===0?`No qualifying ${kind==='sp'?'structured pedagogy':'teaching at the right level'}-specific evidence for this component was identified in the submitted document.`:s(x.what_is_working,`Verified evidence meets: ${met.join(', ')}.`),refinement:score===3?'No further refinement identified from the submitted document.':s(x.area_for_refinement,`Clarify the missing rulebook criteria: ${missing.join(', ')}.`),information_gap:score===3?'No material information gap identified.':s(x.information_gap,`The submitted document does not establish: ${missing.join(', ')}.`),satisfied_criteria:met.join('; '),missing_criteria:missing.join('; '),criteria,rejected_candidates:Array.isArray(x.rejected_candidates)?x.rejected_candidates:[],uncertainty:s(x.uncertainty),validation_issues:[]};
 }
 
 async function assessLedger(env,kind,profile,pages){
@@ -199,7 +213,7 @@ function buildLedgerResult(kind,profile,components){
 
 export default {async fetch(request,env){
  const url=new URL(request.url);
- if(url.pathname==='/api/health')return respond({ok:true,aiConfigured:Boolean(env.GEMINI_API_KEY),model:env.GEMINI_MODEL||'auto-selected Gemini Flash',version:'Comparator-B-1.4',method:'Evidence-led TaRL + Structured Pedagogy rulebook pipeline on Gemini'});
+ if(url.pathname==='/api/health')return respond({ok:true,aiConfigured:Boolean(env.GEMINI_API_KEY),model:env.GEMINI_MODEL||'auto-selected Gemini Flash',version:'Comparator-B-1.5',method:'Deterministic TaRL + Structured Pedagogy rulebook scoring pipeline'});
  if(url.pathname==='/api/diagnostics'){try{const x=await gemini(env,'You are a connectivity diagnostic.','Return exactly this JSON and nothing else: {"ready":true}',200,'DIAGNOSTICS');return respond({ok:true,model:x.model,generationVerified:true})}catch(e){return respond({ok:false,error:e.message},e.status||502)}}
  if(url.pathname==='/api/evaluate'){
   if(request.method!=='POST')return respond({error:'Method not allowed.'},405);let body;try{body=await request.json()}catch{return respond({error:'Invalid request.'},400)}
